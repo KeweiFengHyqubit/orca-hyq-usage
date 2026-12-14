@@ -1,0 +1,91 @@
+name: release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Check the manifest version
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(jq -r '.version' orca-plugin.json)"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::orca-plugin.json version '$version' is not MAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          git fetch --tags --force --quiet origin || true
+          latest="$(git tag --list 'v[0-9]*' --sort=-v:refname | head -n1)"
+          if [ -n "$latest" ]; then
+            if [ "$latest" = "v$version" ]; then
+              # A rewritten or re-pushed tagged commit may carry the released version.
+              if [ "$(git rev-parse "refs/tags/$latest^{}")" != "$(git rev-parse HEAD)" ]; then
+                echo "::error::orca-plugin.json is $version but $latest is already released; bump the version"
+                exit 1
+              fi
+            elif ! node -e '
+              const cmp = (a, b) => {
+                const pa = a.replace(/^v/, "").split(".").map(Number)
+                const pb = b.replace(/^v/, "").split(".").map(Number)
+                for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i]
+                return 0
+              }
+              process.exit(cmp(process.argv[1], process.argv[2]) < 0 ? 0 : 1)
+            ' "$latest" "$version"; then
+              echo "::error::orca-plugin.json is $version but $latest is already released; bump the version"
+              exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "latest=${latest:-none}" >> "$GITHUB_OUTPUT"
+
+  tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Tag and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            if [ "$(git rev-list -n1 "$tag")" != "$(git rev-parse HEAD)" ]; then
+              echo "::error::$tag already points at $(git rev-list -n1 "$tag"), not HEAD; bump the version"
+              exit 1
+            fi
+            echo "$tag already points at HEAD"
+          else
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              tag -a "$tag" -m "$tag"
+            git push origin "$tag"
+          fi
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "$tag" --generate-notes
+          fi

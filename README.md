@@ -35,6 +35,12 @@ orca plugin dev request local.hyq-usage usage.clearCredentials
 
 `src/protocol.ts` 声明面板 ↔ worker 的请求；`usage.get` 一次返回面板渲染所需的完整快照，失败时附带上一次成功缓存（`storage:own`）以便继续显示；`usage.saveCredentials`、`usage.clearCredentials` 管理账号。快照类型与纯转换函数在 `src/model.ts`。
 
+## 发布
+
+`orca-plugin.json` 的 `version` 是发布版本号。PR 必须把它提升到高于最新 `vX.Y.Z` 标签（CI 会拒绝重复或回退的版本）；合入 `main` 后 `.github/workflows/release.yml` 自动创建 `vX.Y.Z` 标签和 GitHub Release，Orca 的安装与更新都以该标签为准。
+
+`orca plugin validate/test/check` 需要本机安装 Orca CLI，GitHub 托管 runner 上没有，因此 CI 只做版本与标签发布；合并前请在本地跑完这三条，或接一个装了 Orca 的 self-hosted runner。
+
 ## 开发与校验
 
 ```sh
