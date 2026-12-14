@@ -3,13 +3,7 @@
 
 /** The site's display timezone (assets/format-*.js of the HYQ web app pins Asia/Shanghai). */
 export const SITE_TIME_ZONE = 'Asia/Shanghai'
-/**
- * `/api/logs/*`, `/api/analytics/*` and `/api/leaderboard` report money in yuan;
- * `/api/account` reports dollars and carries `spend_rmb`, so the site's own rate is
- * `spend_rmb ÷ spend`. This constant is the fallback when the account card has no spend yet.
- */
-export const CNY_PER_USD = 7.0
-
+/** Money values throughout this module are yuan. */
 export type ModelShare = { name: string; spend: number; share: number }
 
 /** The site returns at most this many leaderboard rows. */
@@ -23,7 +17,7 @@ export type BoardSummary = {
   overflow: boolean
   /** The account's own token count, when it is in the list. */
   tokens: number | null
-  /** The account's own spend in dollars (the endpoint reports yuan), when it is in the list. */
+  /** The account's own spend in yuan, when it is in the list. */
   spend: number | null
   tokenRank: number | null
   spendRank: number | null
@@ -32,17 +26,17 @@ export type RankSummary = { today: BoardSummary; month: BoardSummary }
 
 export type UsageSnapshot = {
   fetchedAt: number
-  /** Yuan per dollar used for this snapshot's log amounts, as reported by the site. */
-  exchangeRate: number
   account: {
+    /** Month-to-date spend in yuan. */
     spend: number
+    /** Monthly limit in yuan. */
     budget: number | null
     /** spend / budget * 100, one decimal; null when there is no usable budget. */
     usedPercent: number | null
     /** `reset_at` as a site-timezone date, `YYYY-MM-DD`; null when absent or unreadable. */
     resetDate: string | null
   }
-  /** Today's log stats; `spend` is yuan / the snapshot's exchange rate. */
+  /** Today's log stats; `spend` is yuan. */
   today: { tokens: number; spend: number }
   month: { startDate: string; endDate: string; requests: number; tokens: number; spend: number }
   /** The month's models, highest spend first, capped at 5 plus an `其他` row. */
@@ -109,12 +103,7 @@ export function resetDateAt(raw: unknown, timeZone: string = SITE_TIME_ZONE): st
 
 export function formatMoney(value: number): string {
   const amount = Number.isFinite(value) ? value : 0
-  return `$${amount.toFixed(2)}`
-}
-
-export function cnyToUsd(cny: number, rate: number = CNY_PER_USD): number {
-  const yuan = Number.isFinite(cny) ? cny : 0
-  return yuan / (Number.isFinite(rate) && rate > 0 ? rate : CNY_PER_USD)
+  return `¥${amount.toFixed(2)}`
 }
 
 export function formatPercent(percent: number | null): string | null {
@@ -148,7 +137,7 @@ export function formatCount(value: number): string {
   return count.toLocaleString('en-US')
 }
 
-/** `月度额度 $150.00 · 额度重置 2027-01-01`, or `月度额度未设置`. */
+/** `月度额度 ¥1050.00 · 额度重置 2027-01-01`, or `月度额度未设置`. */
 export function budgetLine(account: UsageSnapshot['account']): string {
   if (account.budget === null) return '月度额度未设置'
   const reset = account.resetDate ? ` · 额度重置 ${account.resetDate}` : ''
@@ -203,14 +192,10 @@ export function buildSnapshot(input: BuildSnapshotInput): UsageSnapshot {
   const window = dateWindow(input.now, input.timeZone)
 
   const rawAccount = asRecord(input.account)
-  const spend = Math.max(0, numOr(rawAccount.spend))
-  const budget = numberOrNull(rawAccount.budget)
+  const spend = Math.max(0, numOr(rawAccount.spend_rmb))
+  const budget = numberOrNull(rawAccount.budget_rmb)
   const usedPercent =
     budget !== null && budget > 0 ? round1((spend / budget) * 100) : null
-  // The site's account card states both currencies; its ratio is the rate the logs used.
-  const spendRmb = numberOrNull(rawAccount.spend_rmb)
-  const exchangeRate =
-    spend > 0 && spendRmb !== null && spendRmb > 0 ? spendRmb / spend : CNY_PER_USD
 
   const rawToday = asRecord(input.todayStats)
   const rawMonth = asRecord(input.monthStats)
@@ -223,12 +208,12 @@ export function buildSnapshot(input: BuildSnapshotInput): UsageSnapshot {
   for (const row of rows) {
     const record = asRecord(row)
     const name = typeof record.model === 'string' ? record.model.trim() : ''
-    const spend = cnyToUsd(Math.max(0, numOr(record.cost)), exchangeRate)
+    const spend = Math.max(0, numOr(record.cost))
     if (!name || spend <= 0) continue
     modelTotals.set(name, (modelTotals.get(name) ?? 0) + spend)
     modelSum += spend
   }
-  const monthSpend = cnyToUsd(numOr(rawMonth.total_spend), exchangeRate)
+  const monthSpend = numOr(rawMonth.total_spend)
   const shareBase = monthSpend > 0 ? monthSpend : modelSum > 0 ? modelSum : 1
   const ranked = [...modelTotals.entries()].sort((a, b) => b[1] - a[1])
   const top = ranked.slice(0, 5)
@@ -244,13 +229,12 @@ export function buildSnapshot(input: BuildSnapshotInput): UsageSnapshot {
 
   const username = (input.username ?? '').trim()
   const rank: RankSummary = {
-    today: boardSummary(input.leaderboard, username, exchangeRate),
-    month: boardSummary(input.monthLeaderboard, username, exchangeRate)
+    today: boardSummary(input.leaderboard, username),
+    month: boardSummary(input.monthLeaderboard, username)
   }
 
   return {
     fetchedAt: input.now,
-    exchangeRate,
     account: {
       spend,
       budget,
@@ -259,7 +243,7 @@ export function buildSnapshot(input: BuildSnapshotInput): UsageSnapshot {
     },
     today: {
       tokens: numOr(rawToday.total_tokens),
-      spend: cnyToUsd(numOr(rawToday.total_spend), exchangeRate)
+      spend: numOr(rawToday.total_spend)
     },
     month: {
       startDate: window.monthStart,
@@ -276,7 +260,7 @@ export function buildSnapshot(input: BuildSnapshotInput): UsageSnapshot {
 type BoardEntry = { username: string; tokens: number; spend: number }
 
 /** Ranks the account by tokens and by spend within one leaderboard answer. */
-function boardSummary(raw: unknown, username: string, exchangeRate: number): BoardSummary {
+function boardSummary(raw: unknown, username: string): BoardSummary {
   const payload = asRecord(raw).leaderboard
   const rows: unknown[] = Array.isArray(payload) ? payload : []
   const entries: BoardEntry[] = rows.map((row) => {
@@ -284,7 +268,7 @@ function boardSummary(raw: unknown, username: string, exchangeRate: number): Boa
     return {
       username: typeof record.username === 'string' ? record.username.trim().toLowerCase() : '',
       tokens: Math.max(0, numOr(record.total_tokens)),
-      spend: cnyToUsd(Math.max(0, numOr(record.total_spend)), exchangeRate)
+      spend: Math.max(0, numOr(record.total_spend))
     }
   })
   const wanted = username.trim().toLowerCase()
@@ -313,7 +297,6 @@ export function isSnapshot(value: unknown): value is UsageSnapshot {
   const month = asRecord(record.month)
   return (
     typeof record.fetchedAt === 'number' &&
-    typeof record.exchangeRate === 'number' &&
     typeof account.spend === 'number' &&
     (account.budget === null || typeof account.budget === 'number') &&
     typeof asRecord(record.today).tokens === 'number' &&

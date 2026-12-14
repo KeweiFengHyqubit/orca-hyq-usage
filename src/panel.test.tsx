@@ -17,9 +17,9 @@ test('renders the worker snapshot in one pass', async () => {
   })
   const view = await mount(panel, { host })
   try {
-    assert.ok(view.find({ text: '$15.05' }))
+    assert.ok(view.find({ text: '¥105.35' }))
     assert.ok(view.find({ text: '已用 10.0%' }))
-    assert.ok(view.find({ text: '月度额度 $150.00 · 额度重置 2027-01-01' }))
+    assert.ok(view.find({ text: '月度额度 ¥1050.00 · 额度重置 2027-01-01' }))
     assert.ok(view.find({ text: /214M/ }))
     assert.ok(view.find({ text: /8,357/ }))
     assert.ok(view.find({ text: /1\.24G/ }))
@@ -33,10 +33,9 @@ test('renders the worker snapshot in one pass', async () => {
     const stats = view.find({ type: 'KeyValue' })
     assert.ok(stats)
     const items = stats.props.items as { label: string; value: string }[]
-    assert.ok(items.some((item) => item.label === '今日支出' && item.value === '$2.98'))
+    assert.ok(items.some((item) => item.label === '今日支出' && item.value === '¥20.86'))
     assert.ok(view.find({ text: 'deepseek/deepseek-flash' }))
-    assert.ok(view.find({ text: '$6.40 · 43.2%' }))
-    assert.ok(view.find({ text: '日志金额按 ¥ ÷ 7.00 折算为美元' }))
+    assert.ok(view.find({ text: '¥44.80 · 43.2%' }))
     assert.ok(view.find({ text: '更换账号' }))
     assert.equal(calls, 1)
 
@@ -65,7 +64,7 @@ test('asks for credentials and never renders the password', async () => {
   const view = await mount(panel, { host })
   try {
     assert.ok(view.find({ text: '连接 HYQ AI' }))
-    assert.equal(view.find({ text: '$15.05' }), null)
+    assert.equal(view.find({ text: '¥105.35' }), null)
 
     await view.type({ label: '用户名' }, 'fengkewei')
     await view.type({ label: '密码' }, 's3cret-pw')
@@ -73,7 +72,7 @@ test('asks for credentials and never renders the password', async () => {
 
     await view.press({ text: '保存并读取' })
     assert.deepEqual(saved, { username: 'fengkewei', password: 's3cret-pw' })
-    assert.ok(view.find({ text: '$15.05' }))
+    assert.ok(view.find({ text: '¥105.35' }))
     assert.equal(view.findAll({ text: /s3cret-pw/ }).length, 0)
     assert.deepEqual(view.errors, [])
     assert.deepEqual(view.refusals, [])
@@ -113,11 +112,11 @@ test('更换账号 clears the saved credentials and shows the form again', async
   })
   const view = await mount(panel, { host })
   try {
-    assert.ok(view.find({ text: '$15.05' }))
+    assert.ok(view.find({ text: '¥105.35' }))
     await view.press({ text: '更换账号' })
     assert.equal(cleared, 1)
     assert.ok(view.find({ text: '连接 HYQ AI' }))
-    assert.equal(view.find({ text: '$15.05' }), null)
+    assert.equal(view.find({ text: '¥105.35' }), null)
   } finally {
     await view.unmount()
   }
@@ -134,7 +133,7 @@ test('shows the failure with its status and keeps the cached snapshot', async ()
   const view = await mount(panel, { host })
   try {
     assert.ok(view.find({ text: 'HTTP 503 · 服务暂不可用' }))
-    assert.ok(view.find({ text: '$15.05' }))
+    assert.ok(view.find({ text: '¥105.35' }))
     assert.ok(view.find({ text: /缓存/ }))
     assert.deepEqual(view.errors, [])
   } finally {

@@ -328,10 +328,6 @@ function UsageView(props: {
         <RankBoard title="本月" board={value.rank.month} />
       </Stack>
 
-      <Text size="xs" muted>
-        {`日志金额按 ¥ ÷ ${value.exchangeRate.toFixed(2)} 折算为美元`}
-      </Text>
-
       {props.problem ? <FailureNotice problem={props.problem} /> : null}
 
       <Separator />

@@ -3,7 +3,6 @@ import {
   budgetLine,
   buildSnapshot,
   clampPercent,
-  CNY_PER_USD,
   dateWindow,
   formatCompactTokens,
   formatCount,
@@ -15,12 +14,11 @@ import {
 } from './model'
 
 const CNY = 108.3525
-const USD = CNY / CNY_PER_USD
 
 function input(overrides: Partial<BuildSnapshotInput> = {}): BuildSnapshotInput {
   return {
     now: Date.parse('2026-12-09T04:00:00Z'),
-    account: { budget: 150, spend: 15.05, spend_rmb: 105.35, reset_at: '2027-01-01T00:00:00Z' },
+    account: { budget_rmb: 1050, spend_rmb: 105.35, reset_at: '2027-01-01T00:00:00Z' },
     todayStats: { total_requests: 1109, total_tokens: 214_000_000, total_spend: 21.6 },
     monthStats: {
       total_requests: 8357,
@@ -51,56 +49,55 @@ function input(overrides: Partial<BuildSnapshotInput> = {}): BuildSnapshotInput 
   }
 }
 
-test('converts log yuan to dollars and keeps the account card in dollars', () => {
+test('keeps the account card and every log amount in yuan', () => {
   const snapshot = buildSnapshot(input())
-  assert.ok(Math.abs(snapshot.exchangeRate - 7) < 1e-9)
-  assert.equal(snapshot.account.spend, 15.05)
+  assert.equal(snapshot.account.spend, 105.35)
+  assert.equal(snapshot.account.budget, 1050)
   assert.equal(snapshot.account.usedPercent, 10)
   assert.equal(snapshot.account.resetDate, '2027-01-01')
-  assert.ok(Math.abs(snapshot.month.spend - USD) < 1e-9)
+  assert.ok(Math.abs(snapshot.month.spend - CNY) < 1e-9)
   assert.equal(snapshot.month.requests, 8357)
   assert.equal(snapshot.today.tokens, 214_000_000)
-  // Today's log spend uses the account card's rate: 21.6 CNY ÷ 7 = $3.09.
-  assert.ok(Math.abs(snapshot.today.spend - 21.6 / CNY_PER_USD) < 1e-9)
-  // Model spend is the same conversion, and shares use the month's log spend.
+  assert.equal(snapshot.today.spend, 21.6)
+  // Model spend is the month's cost rows as the site reports them, in yuan.
   assert.equal(snapshot.models[0].name, 'deepseek-flash')
-  const flashUsd = (46.2015 + 10) / CNY_PER_USD
-  assert.ok(Math.abs(snapshot.models[0].spend - flashUsd) < 1e-9)
-  assert.ok(Math.abs(snapshot.models[0].share - (flashUsd / USD) * 100) < 0.06)
+  const flashCny = 46.2015 + 10
+  assert.ok(Math.abs(snapshot.models[0].spend - flashCny) < 1e-9)
+  assert.ok(Math.abs(snapshot.models[0].share - (flashCny / CNY) * 100) < 0.06)
   assert.equal(snapshot.rank.today.total, 2)
   assert.equal(snapshot.rank.today.tokenRank, 1)
   assert.equal(snapshot.rank.today.spendRank, 2)
   assert.equal(snapshot.rank.today.tokens, 1000)
-  assert.ok(Math.abs((snapshot.rank.today.spend ?? 0) - 108 / CNY_PER_USD) < 1e-9)
+  assert.equal(snapshot.rank.today.spend, 108)
   assert.equal(snapshot.rank.month.tokenRank, 2)
   assert.equal(snapshot.rank.month.spendRank, 2)
   assert.equal(snapshot.rank.month.tokens, 500)
-  assert.ok(Math.abs((snapshot.rank.month.spend ?? 0) - 72 / CNY_PER_USD) < 1e-9)
-  // Log spend never feeds the budget percent: today's 21.6 CNY is $3.09, i.e. 2.1% of 150.
-  assert.equal(Math.round((21.6 / CNY_PER_USD / 150) * 1000) / 10, 2.1)
+  assert.equal(snapshot.rank.month.spend, 72)
+  // Budget percent uses the account card alone: 105.35 / 1050 = 10.0%.
+  assert.equal(snapshot.account.usedPercent, 10)
 })
 
 test('budget null, budget zero and spend above budget', () => {
-  const noBudget = buildSnapshot(input({ account: { spend: 15.05, budget: null } }))
+  const noBudget = buildSnapshot(input({ account: { spend_rmb: 105.35, budget_rmb: null } }))
   assert.equal(noBudget.account.budget, null)
   assert.equal(noBudget.account.usedPercent, null)
   assert.equal(budgetLine(noBudget.account), '月度额度未设置')
   assert.equal(formatPercent(noBudget.account.usedPercent), null)
 
   const zero = buildSnapshot(
-    input({ account: { spend: 5, budget: 0, reset_at: '2027-01-01' } })
+    input({ account: { spend_rmb: 5, budget_rmb: 0, reset_at: '2027-01-01' } })
   )
   assert.equal(zero.account.usedPercent, null)
-  assert.equal(budgetLine(zero.account), '月度额度 $0.00 · 额度重置 2027-01-01')
+  assert.equal(budgetLine(zero.account), '月度额度 ¥0.00 · 额度重置 2027-01-01')
 
   const over = buildSnapshot(
-    input({ account: { spend: 176.4, budget: 150, reset_at: '2027-01-01T00:00:00Z' } })
+    input({ account: { spend_rmb: 1234.8, budget_rmb: 1050, reset_at: '2027-01-01T00:00:00Z' } })
   )
   assert.equal(over.account.usedPercent, 117.6)
   assert.equal(clampPercent(over.account.usedPercent), 100)
   assert.equal(formatPercent(over.account.usedPercent), '117.6%')
   assert.equal(formatPercent(10), '10.0%')
-  assert.equal(budgetLine(over.account), '月度额度 $150.00 · 额度重置 2027-01-01')
+  assert.equal(budgetLine(over.account), '月度额度 ¥1050.00 · 额度重置 2027-01-01')
 })
 
 test('the month window follows the site timezone across a year boundary', () => {
@@ -131,7 +128,7 @@ test('models cap at five plus an aggregated 其他 row', () => {
     snapshot.models.map((model) => model.name),
     ['g', 'f', 'e', 'd', 'c', '其他']
   )
-  assert.ok(Math.abs(snapshot.models[5].spend - 3) < 1e-9)
+  assert.equal(snapshot.models[5].spend, 21)
   const shareSum = snapshot.models.reduce((sum, model) => sum + model.share, 0)
   assert.ok(Math.abs(shareSum - 100) < 0.2)
 })
@@ -187,8 +184,8 @@ test('compact numbers and money', () => {
   assert.equal(formatCompactTokens(999), '999')
   assert.equal(formatCompactTokens(0), '0')
   assert.equal(formatCount(8357), '8,357')
-  assert.equal(formatMoney(15.049), '$15.05')
-  assert.equal(formatMoney(CNY / CNY_PER_USD), '$15.48')
+  assert.equal(formatMoney(15.049), '¥15.05')
+  assert.equal(formatMoney(CNY), '¥108.35')
 })
 
 test('reset_at renders as a site date', () => {

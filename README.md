@@ -4,9 +4,9 @@
 
 ## 显示内容
 
-- **本月支出**：`/api/account` 的 `spend`（美元，本月累计）；`/api/account` 的 `budget` 是月度额度，`已用 = spend / budget`。`reset_at` 显示为「额度重置」日期。
-- **今日 Tokens / 今日支出 / 本月调用 / 本月 Tokens**：`/api/logs/stats`，今日窗口是今天，本月窗口是当月 1 日到今天（站点时区 `Asia/Shanghai`）；今日支出是今日 `total_spend ÷ 站点汇率`。
-- **按模型 · 本月**：`/api/analytics/console/usage`（当月 1 日到现在）的 `rows[].cost` 按 `model` 汇总并折算为美元，前 5 名 + 「其他」。
+- **本月支出**：`/api/account` 的 `spend_rmb`（人民币，本月累计）；`budget_rmb` 是月度额度，`已用 = spend_rmb / budget_rmb`。`reset_at` 显示为「额度重置」日期。
+- **今日 Tokens / 今日支出 / 本月调用 / 本月 Tokens**：`/api/logs/stats`，今日窗口是今天，本月窗口是当月 1 日到今天（站点时区 `Asia/Shanghai`）；今日支出即今日 `total_spend`（人民币）。
+- **按模型 · 本月**：`/api/analytics/console/usage`（当月 1 日到现在）的 `rows[].cost`（人民币）按 `model` 汇总，前 5 名 + 「其他」。
 - **站内排名**：今日（`?days=1`）与本月（`start_date`=当月 1 日、`end_date`=今天）两块，各显示 `Token 排名` 与 `花费排名`（`n / 总数`）。名次按 `total_tokens` / `total_spend` 降序找登录 `username` 的 `index + 1`；自己不在返回列表时显示 `—`，列表可能被接口截断时显示「返回条数+」。排名区不再重复展示 Tokens 与金额，它们只在统计行出现一次。
 - 打开时拉一次；可见时每 5 分钟自动刷新（面板隐藏时不发请求），底部有手动刷新和最后更新时间。
 
@@ -24,9 +24,10 @@ orca plugin dev request local.hyq-usage usage.clearCredentials
 
 ## 金额口径
 
-- `/api/account` 的 `spend` / `budget` 是**美元**，所以百分比只用这两个数。
-- `/api/logs/*`、`/api/analytics/*` 与 `/api/leaderboard` 的金额是**人民币**。站点汇率取 `/api/account` 的 `spend_rmb ÷ spend`（当前 **7.0**），每次快照都按账户卡当次的比率折算成美元（`¥ ÷ 汇率`），今日支出与模型金额同一单位；账户还没有支出时回退到 `src/model.ts` 的 `CNY_PER_USD`。
-- 不做本地推算或插值：`account.spend` 由服务端逐步累加，面板只展示请求那一刻的值，并显示最后更新时间。
+- 全站统一用**人民币（¥）**，面板不再做汇率换算。
+- 账户卡取 `/api/account` 的 `spend_rmb` / `budget_rmb`，百分比只用这两个数；接口里遗留的美元 `spend` / `budget` 字段忽略。
+- `/api/logs/*`、`/api/analytics/*` 与 `/api/leaderboard` 的金额本身就是人民币，直接展示。
+- 不做本地推算或插值：`spend_rmb` 由服务端逐步累加，面板只展示请求那一刻的值，并显示最后更新时间。
 - 日期窗口按 `Asia/Shanghai` 计算（站点前端同样固定该时区），跨月/跨年由 `dateWindow` 处理。
 
 ## 自定义协议
@@ -48,8 +49,7 @@ orca plugin shot local.hyq-usage --panel orca-hyq-usage --width 320
 
 ## 已知限制
 
-- 今日支出取 `/api/logs/stats` 今日窗口的 `total_spend`（人民币）÷ 站点汇率，与模型金额同口径。
-- `budget` 为 `null` 或 `0` 时不计算百分比，显示「月度额度未设置」。
+- 今日支出取 `/api/logs/stats` 今日窗口的 `total_spend`（人民币），与模型金额同口径。
+- `budget_rmb` 为 `null` 或 `0` 时不计算百分比，显示「月度额度未设置」。
 - 按模型只展示金额与占比；`/api/analytics/console/usage` 行里的调用次数与 Token 数不进入面板。
-- 日志金额的汇率来自 `/api/account` 的 `spend_rmb ÷ spend`；账户无支出时回退到 `src/model.ts` 的 `CNY_PER_USD`（当前 7.0）。
 - 榜单接口可能截断返回条数：自己不在列表且榜单已满时名次显示「返回条数+」，未满时显示 `—`；这不代表零用量。

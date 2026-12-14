@@ -50,8 +50,7 @@ function dataAnswer(url: string): Response {
   const window = dateWindow(Date.now())
   if (url === `${ORIGIN}/api/account`) {
     return jsonResponse({
-      budget: 150,
-      spend: 15.05,
+      budget_rmb: 1050,
       spend_rmb: 105.35,
       reset_at: '2027-01-01T00:00:00Z'
     })
@@ -116,10 +115,11 @@ test('usage.get answers the whole snapshot after one login, keyed by the api_key
     const result = await worker.request('usage.get')
     assert.ok(result.kind === 'ok')
     const snapshot: UsageSnapshot = result.snapshot
-    assert.equal(snapshot.account.spend, 15.05)
+    assert.equal(snapshot.account.spend, 105.35)
+    assert.equal(snapshot.account.budget, 1050)
     assert.equal(snapshot.account.usedPercent, 10)
     assert.equal(snapshot.month.requests, 8357)
-    assert.ok(Math.abs(snapshot.today.spend - 108.3525 / 7.0) < 1e-9)
+    assert.equal(snapshot.today.spend, 108.3525)
     assert.equal(snapshot.models[0].name, 'deepseek-flash')
     assert.equal(snapshot.rank.today.total, 2)
     assert.equal(snapshot.rank.today.tokenRank, 1)
@@ -159,7 +159,7 @@ test('usage.get answers the whole snapshot after one login, keyed by the api_key
 
     // The snapshot is cached (storage:own) and never holds the password.
     const cached = JSON.stringify(host.data().storage)
-    assert.match(cached, /"version":2/)
+    assert.match(cached, /"version":3/)
     assert.equal(cached.includes(PASSWORD), false)
     assert.deepEqual(worker.logs, [])
   } finally {
@@ -294,7 +294,7 @@ test('a failed refresh answers the cached snapshot as stale', async () => {
   const snapshot = sampleSnapshot()
   const host = mockHost({
     secrets: { username: 'fengkewei', password: PASSWORD },
-    storage: { lastSnapshot: { version: 2, snapshot } }
+    storage: { lastSnapshot: { version: 3, snapshot } }
   })
   const worker = await mountWorker(main, { host })
   const fake = stubFetch((url) => {
@@ -309,6 +309,29 @@ test('a failed refresh answers the cached snapshot as stale', async () => {
     assert.equal(result.status, 503)
     assert.equal(result.message, '服务暂不可用')
     assert.deepEqual(result.stale, snapshot)
+  } finally {
+    fake.restore()
+    await worker.deactivate()
+  }
+})
+
+test('ignores a cache written before the yuan switch', async () => {
+  const oldSnapshot = { ...sampleSnapshot(), exchangeRate: 7 }
+  const host = mockHost({
+    secrets: { username: 'fengkewei', password: PASSWORD },
+    storage: { lastSnapshot: { version: 2, snapshot: oldSnapshot } }
+  })
+  const worker = await mountWorker(main, { host })
+  const fake = stubFetch((url) => {
+    if (url === `${ORIGIN}/api/auth/login`) {
+      return jsonResponse({ api_key: 'sk-test', authenticated: true })
+    }
+    return jsonResponse({ error: '服务暂不可用' }, 503)
+  })
+  try {
+    const result = await worker.request('usage.get')
+    assert.ok(result.kind === 'error')
+    assert.equal(result.stale, undefined)
   } finally {
     fake.restore()
     await worker.deactivate()

@@ -14,7 +14,7 @@ const ORIGIN = 'https://ohmyai.hyqubit.com'
 const API = `${ORIGIN}/api`
 const TIMEOUT_MS = 20_000
 const CACHE_KEY = 'lastSnapshot'
-const CACHE_VERSION = 2
+const CACHE_VERSION = 3
 
 class MissingCredentialsError extends Error {}
 

@@ -5,8 +5,8 @@ import { sampleSnapshot } from './sample'
 const ready = sampleSnapshot()
 const overBudget = sampleSnapshot({
   account: {
-    spend: 176.4,
-    budget: 150,
+    spend: 1234.8,
+    budget: 1050,
     usedPercent: 117.6,
     resetDate: '2027-01-01'
   }
