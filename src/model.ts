@@ -1,0 +1,325 @@
+// Pure conversion and formatting helpers shared by src/worker.ts and src/panel.tsx.
+// No `orca` import: unit-tested in Node by src/model.test.ts.
+
+/** The site's display timezone (assets/format-*.js of the HYQ web app pins Asia/Shanghai). */
+export const SITE_TIME_ZONE = 'Asia/Shanghai'
+/**
+ * `/api/logs/*`, `/api/analytics/*` and `/api/leaderboard` report money in yuan;
+ * `/api/account` reports dollars and carries `spend_rmb`, so the site's own rate is
+ * `spend_rmb ÷ spend`. This constant is the fallback when the account card has no spend yet.
+ */
+export const CNY_PER_USD = 7.0
+
+export type ModelShare = { name: string; spend: number; share: number }
+
+/** The site returns at most this many leaderboard rows. */
+export const BOARD_CAP = 100
+
+/** One leaderboard window (today or the month), with the account's own two ranks. */
+export type BoardSummary = {
+  /** Rows the endpoint returned. */
+  total: number
+  /** The list hit the endpoint's cap, so an absent account could be below it. */
+  overflow: boolean
+  /** The account's own token count, when it is in the list. */
+  tokens: number | null
+  /** The account's own spend in dollars (the endpoint reports yuan), when it is in the list. */
+  spend: number | null
+  tokenRank: number | null
+  spendRank: number | null
+}
+export type RankSummary = { today: BoardSummary; month: BoardSummary }
+
+export type UsageSnapshot = {
+  fetchedAt: number
+  /** Yuan per dollar used for this snapshot's log amounts, as reported by the site. */
+  exchangeRate: number
+  account: {
+    spend: number
+    budget: number | null
+    /** spend / budget * 100, one decimal; null when there is no usable budget. */
+    usedPercent: number | null
+    /** `reset_at` as a site-timezone date, `YYYY-MM-DD`; null when absent or unreadable. */
+    resetDate: string | null
+  }
+  /** Today's log stats; `spend` is yuan / the snapshot's exchange rate. */
+  today: { tokens: number; spend: number }
+  month: { startDate: string; endDate: string; requests: number; tokens: number; spend: number }
+  /** The month's models, highest spend first, capped at 5 plus an `其他` row. */
+  models: ModelShare[]
+  rank: RankSummary
+}
+
+export type UsageResult =
+  | { kind: 'ok'; snapshot: UsageSnapshot }
+  | { kind: 'needs_credentials'; message?: string }
+  | { kind: 'error'; status: number | null; message: string; stale?: UsageSnapshot }
+
+export type DateWindow = {
+  /** The site's today, `YYYY-MM-DD`. */
+  today: string
+  /** First day of the site's current month. */
+  monthStart: string
+}
+
+// ---- dates ----
+
+const dateFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function dateFormatter(timeZone: string): Intl.DateTimeFormat {
+  let formatter = dateFormatters.get(timeZone)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      numberingSystem: 'latn'
+    })
+    dateFormatters.set(timeZone, formatter)
+  }
+  return formatter
+}
+
+/** The calendar date at `ms` in `timeZone`, `YYYY-MM-DD`. */
+export function siteDate(ms: number, timeZone: string = SITE_TIME_ZONE): string {
+  const parts = dateFormatter(timeZone).formatToParts(new Date(ms))
+  const part = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((entry) => entry.type === type)?.value ?? ''
+  return `${part('year')}-${part('month')}-${part('day')}`
+}
+
+/** Today and the current month's first day for the instant `now`. */
+export function dateWindow(now: number, timeZone: string = SITE_TIME_ZONE): DateWindow {
+  const today = siteDate(now, timeZone)
+  return { today, monthStart: `${today.slice(0, 7)}-01` }
+}
+
+/** `reset_at` (ISO instant, or a bare date) as a site date; null when unreadable. */
+export function resetDateAt(raw: unknown, timeZone: string = SITE_TIME_ZONE): string | null {
+  if (typeof raw !== 'string') return null
+  const text = raw.trim()
+  if (!text) return null
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
+  const ms = Date.parse(text)
+  return Number.isFinite(ms) ? siteDate(ms, timeZone) : null
+}
+
+// ---- formatting ----
+
+export function formatMoney(value: number): string {
+  const amount = Number.isFinite(value) ? value : 0
+  return `$${amount.toFixed(2)}`
+}
+
+export function cnyToUsd(cny: number, rate: number = CNY_PER_USD): number {
+  const yuan = Number.isFinite(cny) ? cny : 0
+  return yuan / (Number.isFinite(rate) && rate > 0 ? rate : CNY_PER_USD)
+}
+
+export function formatPercent(percent: number | null): string | null {
+  return percent === null || !Number.isFinite(percent) ? null : `${percent.toFixed(1)}%`
+}
+
+/** A Progress value: percent clamped to 0..100. */
+export function clampPercent(percent: number | null): number {
+  if (percent === null || !Number.isFinite(percent)) return 0
+  return Math.min(100, Math.max(0, percent))
+}
+
+const TOKEN_UNITS = ['', 'K', 'M', 'G', 'T', 'P']
+
+/** 1_238_345_598 → `1.24G`; 12_345 → `12.3K`; 999 → `999`. */
+export function formatCompactTokens(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  let scaled = value
+  let unit = 0
+  while (scaled >= 1000 && unit < TOKEN_UNITS.length - 1) {
+    scaled /= 1000
+    unit += 1
+  }
+  const digits = scaled >= 10 ? 1 : 2
+  const text = scaled.toFixed(digits).replace(/\.0+$/, '').replace(/(\.\d)0$/, '$1')
+  return `${text}${TOKEN_UNITS[unit]}`
+}
+
+export function formatCount(value: number): string {
+  const count = Number.isFinite(value) ? Math.round(value) : 0
+  return count.toLocaleString('en-US')
+}
+
+/** `月度额度 $150.00 · 额度重置 2027-01-01`, or `月度额度未设置`. */
+export function budgetLine(account: UsageSnapshot['account']): string {
+  if (account.budget === null) return '月度额度未设置'
+  const reset = account.resetDate ? ` · 额度重置 ${account.resetDate}` : ''
+  return `月度额度 ${formatMoney(account.budget)}${reset}`
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10
+}
+
+// ---- snapshot ----
+
+function asRecord(value: unknown): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {}
+  const record: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value)) record[key] = entry
+  return record
+}
+
+function numOr(value: unknown, fallback = 0): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : fallback
+  }
+  return fallback
+}
+
+function numberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const parsed = numOr(value, Number.NaN)
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+export type BuildSnapshotInput = {
+  now: number
+  account: unknown
+  todayStats: unknown
+  monthStats: unknown
+  /** `/api/analytics/console/usage` rows for the month to date. */
+  monthUsage: unknown
+  leaderboard: unknown
+  monthLeaderboard: unknown
+  /** The signed-in account's username, to find its leaderboard row. */
+  username?: string
+  timeZone?: string
+}
+
+/** Turns raw `/api/account`, `/api/logs/stats`, `/api/analytics/console/usage` and
+ *  `/api/leaderboard` answers into the one object the panel renders. */
+export function buildSnapshot(input: BuildSnapshotInput): UsageSnapshot {
+  const window = dateWindow(input.now, input.timeZone)
+
+  const rawAccount = asRecord(input.account)
+  const spend = Math.max(0, numOr(rawAccount.spend))
+  const budget = numberOrNull(rawAccount.budget)
+  const usedPercent =
+    budget !== null && budget > 0 ? round1((spend / budget) * 100) : null
+  // The site's account card states both currencies; its ratio is the rate the logs used.
+  const spendRmb = numberOrNull(rawAccount.spend_rmb)
+  const exchangeRate =
+    spend > 0 && spendRmb !== null && spendRmb > 0 ? spendRmb / spend : CNY_PER_USD
+
+  const rawToday = asRecord(input.todayStats)
+  const rawMonth = asRecord(input.monthStats)
+
+  const usagePayload = asRecord(input.monthUsage).rows
+  const rows: unknown[] = Array.isArray(usagePayload) ? usagePayload : []
+
+  const modelTotals = new Map<string, number>()
+  let modelSum = 0
+  for (const row of rows) {
+    const record = asRecord(row)
+    const name = typeof record.model === 'string' ? record.model.trim() : ''
+    const spend = cnyToUsd(Math.max(0, numOr(record.cost)), exchangeRate)
+    if (!name || spend <= 0) continue
+    modelTotals.set(name, (modelTotals.get(name) ?? 0) + spend)
+    modelSum += spend
+  }
+  const monthSpend = cnyToUsd(numOr(rawMonth.total_spend), exchangeRate)
+  const shareBase = monthSpend > 0 ? monthSpend : modelSum > 0 ? modelSum : 1
+  const ranked = [...modelTotals.entries()].sort((a, b) => b[1] - a[1])
+  const top = ranked.slice(0, 5)
+  const rest = ranked.slice(5).reduce((sum, [, amount]) => sum + amount, 0)
+  const models: ModelShare[] = top.map(([name, value]) => ({
+    name,
+    spend: value,
+    share: round1((value / shareBase) * 100)
+  }))
+  if (rest > 0) {
+    models.push({ name: '其他', spend: rest, share: round1((rest / shareBase) * 100) })
+  }
+
+  const username = (input.username ?? '').trim()
+  const rank: RankSummary = {
+    today: boardSummary(input.leaderboard, username, exchangeRate),
+    month: boardSummary(input.monthLeaderboard, username, exchangeRate)
+  }
+
+  return {
+    fetchedAt: input.now,
+    exchangeRate,
+    account: {
+      spend,
+      budget,
+      usedPercent,
+      resetDate: resetDateAt(rawAccount.reset_at, input.timeZone)
+    },
+    today: {
+      tokens: numOr(rawToday.total_tokens),
+      spend: cnyToUsd(numOr(rawToday.total_spend), exchangeRate)
+    },
+    month: {
+      startDate: window.monthStart,
+      endDate: window.today,
+      requests: numOr(rawMonth.total_requests),
+      tokens: numOr(rawMonth.total_tokens),
+      spend: monthSpend
+    },
+    models,
+    rank
+  }
+}
+
+type BoardEntry = { username: string; tokens: number; spend: number }
+
+/** Ranks the account by tokens and by spend within one leaderboard answer. */
+function boardSummary(raw: unknown, username: string, exchangeRate: number): BoardSummary {
+  const payload = asRecord(raw).leaderboard
+  const rows: unknown[] = Array.isArray(payload) ? payload : []
+  const entries: BoardEntry[] = rows.map((row) => {
+    const record = asRecord(row)
+    return {
+      username: typeof record.username === 'string' ? record.username.trim().toLowerCase() : '',
+      tokens: Math.max(0, numOr(record.total_tokens)),
+      spend: cnyToUsd(Math.max(0, numOr(record.total_spend)), exchangeRate)
+    }
+  })
+  const wanted = username.trim().toLowerCase()
+  const ownIndex = wanted ? entries.findIndex((entry) => entry.username === wanted) : -1
+  const rankFor = (pick: (entry: BoardEntry) => number): number | null => {
+    if (ownIndex < 0) return null
+    const order = entries.map((entry, index) => ({ entry, index }))
+    // Ties keep the site's own row order, so the rank matches the visible list.
+    order.sort((a, b) => pick(b.entry) - pick(a.entry) || a.index - b.index)
+    return order.findIndex((item) => item.index === ownIndex) + 1
+  }
+  return {
+    total: entries.length,
+    overflow: entries.length >= BOARD_CAP,
+    tokens: ownIndex >= 0 ? entries[ownIndex].tokens : null,
+    spend: ownIndex >= 0 ? entries[ownIndex].spend : null,
+    tokenRank: rankFor((entry) => entry.tokens),
+    spendRank: rankFor((entry) => entry.spend)
+  }
+}
+
+/** True when `value` looks like a snapshot this build wrote (cached in plugin storage). */
+export function isSnapshot(value: unknown): value is UsageSnapshot {
+  const record = asRecord(value)
+  const account = asRecord(record.account)
+  const month = asRecord(record.month)
+  return (
+    typeof record.fetchedAt === 'number' &&
+    typeof record.exchangeRate === 'number' &&
+    typeof account.spend === 'number' &&
+    (account.budget === null || typeof account.budget === 'number') &&
+    typeof asRecord(record.today).tokens === 'number' &&
+    typeof asRecord(record.today).spend === 'number' &&
+    typeof month.startDate === 'string' &&
+    Array.isArray(record.models) &&
+    record.models.every((model) => typeof asRecord(model).name === 'string')
+  )
+}

@@ -1,0 +1,143 @@
+// `orca plugin test .` runs this in Node with the same runtime and checks Orca uses.
+import { assert, mockHost, mount, test } from 'orca/testing'
+import * as panel from './panel'
+import type { UsageResult } from './model'
+import { sampleSnapshot } from './sample'
+
+test('renders the worker snapshot in one pass', async () => {
+  const snapshot = sampleSnapshot()
+  let calls = 0
+  const host = mockHost({
+    requests: {
+      'usage.get': () => {
+        calls += 1
+        return { kind: 'ok', snapshot }
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(view.find({ text: '$15.05' }))
+    assert.ok(view.find({ text: '已用 10.0%' }))
+    assert.ok(view.find({ text: '月度额度 $150.00 · 额度重置 2027-01-01' }))
+    assert.ok(view.find({ text: /214M/ }))
+    assert.ok(view.find({ text: /8,357/ }))
+    assert.ok(view.find({ text: /1\.24G/ }))
+    assert.ok(view.find({ text: '2 / 56' }))
+    assert.ok(view.find({ text: '9 / 56' }))
+    assert.ok(view.find({ text: '4 / 100' }))
+    assert.ok(view.find({ text: '8 / 100' }))
+    // Ranks carry only the rank; the amounts live in the stats row.
+    assert.equal(view.find({ text: '206.9M' }), null)
+    assert.equal(view.find({ text: '1.29G' }), null)
+    const stats = view.find({ type: 'KeyValue' })
+    assert.ok(stats)
+    const items = stats.props.items as { label: string; value: string }[]
+    assert.ok(items.some((item) => item.label === '今日支出' && item.value === '$2.98'))
+    assert.ok(view.find({ text: 'deepseek/deepseek-flash' }))
+    assert.ok(view.find({ text: '$6.40 · 43.2%' }))
+    assert.ok(view.find({ text: '日志金额按 ¥ ÷ 7.00 折算为美元' }))
+    assert.ok(view.find({ text: '更换账号' }))
+    assert.equal(calls, 1)
+
+    await view.press({ text: '刷新' })
+    assert.equal(calls, 2)
+
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('asks for credentials and never renders the password', async () => {
+  const snapshot = sampleSnapshot()
+  let saved: { username: string; password: string } | null = null
+  const host = mockHost({
+    requests: {
+      'usage.get': () => ({ kind: 'needs_credentials' }),
+      'usage.saveCredentials': (input) => {
+        saved = input
+        return { kind: 'ok', snapshot }
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(view.find({ text: '连接 HYQ AI' }))
+    assert.equal(view.find({ text: '$15.05' }), null)
+
+    await view.type({ label: '用户名' }, 'fengkewei')
+    await view.type({ label: '密码' }, 's3cret-pw')
+    assert.equal(view.findAll({ text: /s3cret-pw/ }).length, 0)
+
+    await view.press({ text: '保存并读取' })
+    assert.deepEqual(saved, { username: 'fengkewei', password: 's3cret-pw' })
+    assert.ok(view.find({ text: '$15.05' }))
+    assert.equal(view.findAll({ text: /s3cret-pw/ }).length, 0)
+    assert.deepEqual(view.errors, [])
+    assert.deepEqual(view.refusals, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('a rejected login is a Callout, not a blank panel', async () => {
+  const host = mockHost({
+    requests: {
+      'usage.get': () => ({ kind: 'needs_credentials', message: '账号或密码错误' })
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(view.findAll({ text: /登录失败/ }).length > 0)
+    assert.ok(view.find({ text: '账号或密码错误' }))
+    assert.ok(view.find({ text: '连接 HYQ AI' }))
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('更换账号 clears the saved credentials and shows the form again', async () => {
+  const snapshot = sampleSnapshot()
+  let cleared = 0
+  const host = mockHost({
+    requests: {
+      'usage.get': () => ({ kind: 'ok', snapshot }),
+      'usage.clearCredentials': () => {
+        cleared += 1
+        return { kind: 'needs_credentials' }
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(view.find({ text: '$15.05' }))
+    await view.press({ text: '更换账号' })
+    assert.equal(cleared, 1)
+    assert.ok(view.find({ text: '连接 HYQ AI' }))
+    assert.equal(view.find({ text: '$15.05' }), null)
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('shows the failure with its status and keeps the cached snapshot', async () => {
+  const snapshot = sampleSnapshot()
+  const host = mockHost({
+    requests: {
+      'usage.get': () =>
+        ({ kind: 'error', status: 503, message: '服务暂不可用', stale: snapshot }) satisfies UsageResult
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.ok(view.find({ text: 'HTTP 503 · 服务暂不可用' }))
+    assert.ok(view.find({ text: '$15.05' }))
+    assert.ok(view.find({ text: /缓存/ }))
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
