@@ -140,3 +140,68 @@ test('shows the failure with its status and keeps the cached snapshot', async ()
     await view.unmount()
   }
 })
+
+function delay(ms: number): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  setTimeout(resolve, ms)
+  return promise
+}
+
+/** Waits for the panel to reach a condition; retries run on real timers. */
+async function until(condition: () => boolean, timeoutMs = 6_000): Promise<void> {
+  const start = Date.now()
+  while (!condition()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for the panel')
+    await delay(50)
+  }
+}
+
+test('a transient failure retries on its own and recovers', async () => {
+  const snapshot = sampleSnapshot()
+  let calls = 0
+  const host = mockHost({
+    requests: {
+      'usage.get': () => {
+        calls += 1
+        return calls === 1
+          ? ({ kind: 'error', status: null, message: '无法连接 ohmyai.hyqubit.com' } satisfies UsageResult)
+          : ({ kind: 'ok', snapshot } satisfies UsageResult)
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    assert.equal(calls, 1)
+    assert.ok(view.find({ text: '无法连接 ohmyai.hyqubit.com' }))
+    await until(() => calls >= 2)
+    await view.settled()
+    assert.equal(calls, 2)
+    assert.ok(view.find({ text: '¥105.35' }))
+    assert.equal(view.find({ text: '读取失败' }), null)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})
+
+test('a rejected request is not retried', async () => {
+  let calls = 0
+  const host = mockHost({
+    requests: {
+      'usage.get': () => {
+        calls += 1
+        return ({ kind: 'error', status: 403, message: '无权限' } satisfies UsageResult)
+      }
+    }
+  })
+  const view = await mount(panel, { host })
+  try {
+    await delay(2_500)
+    assert.equal(calls, 1)
+    assert.ok(view.find({ text: 'HTTP 403 · 无权限' }))
+    assert.equal(view.find({ text: /自动重试/ }), null)
+    assert.deepEqual(view.errors, [])
+  } finally {
+    await view.unmount()
+  }
+})

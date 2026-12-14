@@ -41,9 +41,13 @@ const REFRESH_MS = 5 * 60_000
 /** How often the panel checks whether it is visible and due; no network unless both hold. */
 const TICK_MS = 30_000
 const REQUEST_TIMEOUT_MS = 45_000
+/** A transient failure retries itself after these delays, while the panel stays visible. */
+const RETRY_DELAYS_MS = [2_000, 5_000, 15_000]
 
 const snapshot = atom<UsageSnapshot | null>(null)
 const loading = atom(false)
+/** 0 when no retry is scheduled, else the attempt number. */
+const retrying = atom(0)
 const needsCredentials = atom(false)
 const authMessage = atom<string | null>(null)
 const failure = atom<{ status: number | null; message: string } | null>(null)
@@ -55,6 +59,9 @@ const formError = atom<string | null>(null)
 
 let lastFetchedAt = 0
 let panelSignal: AbortSignal | undefined
+let retryTimer: number | undefined
+let retryAttempt = 0
+let panelVisible = () => true
 
 function applyResult(result: UsageResult): void {
   lastFetchedAt = Date.now()
@@ -63,20 +70,57 @@ function applyResult(result: UsageResult): void {
     set(needsCredentials, false)
     set(authMessage, null)
     set(failure, null)
+    resetRetry()
     return
   }
   if (result.kind === 'needs_credentials') {
     set(needsCredentials, true)
     set(authMessage, result.message ?? null)
     set(failure, null)
+    resetRetry()
     return
   }
   set(failure, { status: result.status, message: result.message })
   if (result.stale) set(snapshot, result.stale)
+  if (isTransient(result)) scheduleRetry()
+  else resetRetry()
+}
+
+/** A connection error, a timeout, rate limiting or a server error may clear up on its own. */
+function isTransient(problem: { status: number | null }): boolean {
+  return problem.status === null || problem.status === 429 || problem.status >= 500
+}
+
+function cancelRetry(): void {
+  if (retryTimer === undefined) return
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+}
+
+function resetRetry(): void {
+  cancelRetry()
+  retryAttempt = 0
+  set(retrying, 0)
+}
+
+function scheduleRetry(): void {
+  if (retryAttempt >= RETRY_DELAYS_MS.length) {
+    set(retrying, 0)
+    return
+  }
+  const delay = RETRY_DELAYS_MS[retryAttempt]
+  retryAttempt += 1
+  set(retrying, retryAttempt)
+  cancelRetry()
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined
+    if (panelVisible()) void refresh()
+  }, delay)
 }
 
 async function refresh(): Promise<void> {
   if (read(loading)) return
+  cancelRetry()
   set(loading, true)
   try {
     const result = await plugin.request('usage.get', undefined, {
@@ -85,13 +129,22 @@ async function refresh(): Promise<void> {
     })
     applyResult(result)
   } catch (error) {
+    if (panelSignal?.aborted) return
     set(failure, {
       status: null,
       message: error instanceof Error && error.message ? error.message : '无法读取用量'
     })
+    scheduleRetry()
   } finally {
     set(loading, false)
   }
+}
+
+/** A press starts a fresh retry budget. */
+function manualRefresh(): void {
+  retryAttempt = 0
+  set(retrying, 0)
+  void refresh()
 }
 
 async function switchAccount(): Promise<void> {
@@ -137,14 +190,27 @@ async function saveCredentials(): Promise<void> {
 /** Runs once before the first render; what it pushes to `subscriptions` ends with the panel. */
 export function setup(ctx: PanelContext): void {
   panelSignal = ctx.signal
+  panelVisible = () => read(ctx.visible)
+  resetRetry()
   void refresh()
   const timer = setInterval(() => {
     if (!read(ctx.visible)) return
     if (read(loading) || read(needsCredentials)) return
+    if (retryTimer !== undefined) return
+    if (read(retrying) > 0) {
+      void refresh()
+      return
+    }
     if (Date.now() - lastFetchedAt < REFRESH_MS) return
+    retryAttempt = 0
     void refresh()
   }, TICK_MS)
-  ctx.subscriptions.push({ dispose: () => clearInterval(timer) })
+  ctx.subscriptions.push({
+    dispose: () => {
+      clearInterval(timer)
+      cancelRetry()
+    }
+  })
 }
 
 function SectionTitle(props: { title: string; hint?: string }) {
@@ -231,12 +297,20 @@ function CredentialsView() {
   )
 }
 
-function FailureNotice(props: { problem: { status: number | null; message: string } }) {
+function FailureNotice(props: {
+  problem: { status: number | null; message: string }
+  retrying: number
+}) {
   const prefix = props.problem.status ? `HTTP ${props.problem.status} · ` : ''
   return (
     <Callout tone="danger" title="读取失败">
       <Stack gap="xs">
         <Text size="sm">{`${prefix}${props.problem.message}`}</Text>
+        {props.retrying > 0 ? (
+          <Text size="xs" muted>
+            {`已安排自动重试（第 ${props.retrying}/${RETRY_DELAYS_MS.length} 次）`}
+          </Text>
+        ) : null}
         <Link onPress={() => void shell.openExternal(SITE_URL)}>打开 HYQ AI</Link>
       </Stack>
     </Callout>
@@ -247,6 +321,7 @@ function UsageView(props: {
   value: UsageSnapshot
   problem: { status: number | null; message: string } | null
   busy: boolean
+  retrying: number
 }) {
   const { value } = props
   const percent = value.account.usedPercent
@@ -328,7 +403,7 @@ function UsageView(props: {
         <RankBoard title="本月" board={value.rank.month} />
       </Stack>
 
-      {props.problem ? <FailureNotice problem={props.problem} /> : null}
+      {props.problem ? <FailureNotice problem={props.problem} retrying={props.retrying} /> : null}
 
       <Separator />
 
@@ -339,7 +414,7 @@ function UsageView(props: {
             variant="outline"
             icon="refresh"
             disabled={props.busy}
-            onPress={() => void refresh()}
+            onPress={manualRefresh}
           >
             {props.busy ? '刷新中…' : '刷新'}
           </Button>
@@ -366,19 +441,20 @@ export default function Panel() {
   const creds = read(needsCredentials)
   const busy = read(loading)
   const problem = read(failure)
+  const retryingCount = read(retrying)
 
   if (creds) return <CredentialsView />
   if (value === null) {
     if (problem) {
       return (
         <Stack gap="md">
-          <FailureNotice problem={problem} />
+          <FailureNotice problem={problem} retrying={retryingCount} />
           <Button
             size="sm"
             variant="outline"
             icon="refresh"
             disabled={busy}
-            onPress={() => void refresh()}
+            onPress={manualRefresh}
           >
             {busy ? '刷新中…' : '重试'}
           </Button>
@@ -394,5 +470,5 @@ export default function Panel() {
       </Row>
     )
   }
-  return <UsageView value={value} problem={problem} busy={busy} />
+  return <UsageView value={value} problem={problem} busy={busy} retrying={retryingCount} />
 }
