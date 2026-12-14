@@ -55,3 +55,7 @@ orca plugin shot local.hyq-usage --panel orca-hyq-usage --width 320
 - 按模型只展示金额与占比；`/api/analytics/console/usage` 行里的调用次数与 Token 数不进入面板。
 - 榜单接口可能截断返回条数：自己不在列表且榜单已满时名次显示「返回条数+」，未满时显示 `—`；这不代表零用量。
 - 3 次自动重试都失败后回到 5 分钟周期；再点「刷新」会重新获得 3 次重试。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
